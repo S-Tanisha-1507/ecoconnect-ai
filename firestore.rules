@@ -1,0 +1,592 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function isBootstrapAdmin() {
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'pritan1504@gmail.com';
+    }
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    function getUserRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+    function isCollector() {
+      return isVerified() && (isAdmin() || (
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        getUserRole() == 'collector'
+      ));
+    }
+    function isRecycler() {
+      return isVerified() && (isAdmin() || (
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        getUserRole() == 'recycler'
+      ));
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidUserProfile(d) {
+      return d.uid is string && isValidId(d.uid)
+        && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 100
+        && d.role is string && d.role in ['citizen', 'collector', 'recycler', 'admin']
+        && d.language is string && d.language in ['en', 'ta', 'te', 'hi']
+        && d.neighborhood is string && d.neighborhood.size() <= 120
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidWasteListing(d) {
+      return d.ownerId is string && isValidId(d.ownerId)
+        && d.itemName is string && d.itemName.size() >= 1 && d.itemName.size() <= 120
+        && d.predictedCategory is string && d.predictedCategory in ['recyclable', 'organic', 'general', 'hazardous']
+        && d.finalCategory is string && d.finalCategory in ['recyclable', 'organic', 'general', 'hazardous']
+        && d.materialType is string && d.materialType.size() >= 1 && d.materialType.size() <= 100
+        && (!('inherentStream' in d) || (d.inherentStream is string && d.inherentStream in ['recyclable', 'organic', 'general', 'hazardous', 'unknown']))
+        && (!('conditionLevel' in d) || (d.conditionLevel is string && d.conditionLevel in ['clean_intact', 'lightly_soiled', 'damaged_crushed', 'wet_greasy', 'heavily_soiled', 'unverifiable']))
+        && (!('contaminationLevel' in d) || (d.contaminationLevel is string && d.contaminationLevel in ['none_visible', 'light', 'moderate', 'heavy', 'unknown']))
+        && (!('acceptabilityStatus' in d) || (d.acceptabilityStatus is string && d.acceptabilityStatus in ['accepted_if_confirmed', 'clean_before_recycling', 'not_accepted_as_recyclable', 'special_handling', 'uncertain_check_local']))
+        && (!('acceptedAsRecyclable' in d) || d.acceptedAsRecyclable is bool)
+        && d.confidence is string && d.confidence in ['high', 'medium', 'low']
+        && d.confidencePercent is number && d.confidencePercent >= 0 && d.confidencePercent <= 100
+        && (!('conditionConfidencePercent' in d) || (d.conditionConfidencePercent is number && d.conditionConfidencePercent >= 0 && d.conditionConfidencePercent <= 100))
+        && (!('contaminationConfidencePercent' in d) || (d.contaminationConfidencePercent is number && d.contaminationConfidencePercent >= 0 && d.contaminationConfidencePercent <= 100))
+        && d.uncertaintyNote is string && d.uncertaintyNote.size() <= 450
+        && d.explanation is string && d.explanation.size() <= 600
+        && d.disposalGuidance is string && d.disposalGuidance.size() <= 700
+        && d.userCorrected is bool
+        && d.correctionNote is string && d.correctionNote.size() <= 300
+        && (!('correctedMaterial' in d) || (d.correctedMaterial is string && d.correctedMaterial.size() <= 100))
+        && (!('correctedCondition' in d) || (d.correctedCondition is string && d.correctedCondition in ['', 'clean_intact', 'lightly_soiled', 'damaged_crushed', 'wet_greasy', 'heavily_soiled', 'unverifiable']))
+        && (!('correctedContamination' in d) || (d.correctedContamination is string && d.correctedContamination in ['', 'none_visible', 'light', 'moderate', 'heavy', 'unknown']))
+        && d.estimatedKg is number && d.estimatedKg >= 0 && d.estimatedKg <= 1000
+        && d.status is string && d.status in ['logged', 'queued', 'verified']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidRecyclingCentre(d) {
+      return d.name is string && d.name.size() >= 2 && d.name.size() <= 120
+        && d.address is string && d.address.size() >= 4 && d.address.size() <= 220
+        && d.district is string && d.district.size() >= 2 && d.district.size() <= 80
+        && d.materialsAccepted is list && d.materialsAccepted.size() >= 1 && d.materialsAccepted.size() <= 10
+        && d.materialsAccepted[0] is string && d.materialsAccepted[0].size() <= 40
+        && d.phone is string && d.phone.size() <= 40
+        && d.hours is string && d.hours.size() <= 120
+        && d.acceptsPickup is bool
+        && d.isSampleData is bool
+        && d.verificationStatus is string && d.verificationStatus in ['sample', 'verified']
+        && d.ownerId is string && isValidId(d.ownerId)
+        && d.notes is string && d.notes.size() <= 400
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidCollectionRequest(d) {
+      return d.citizenId is string && isValidId(d.citizenId)
+        && d.citizenName is string && d.citizenName.size() >= 1 && d.citizenName.size() <= 100
+        && d.materials is list && d.materials.size() >= 1 && d.materials.size() <= 8
+        && d.materials[0] is string && d.materials[0].size() <= 40
+        && d.quantityKg is number && d.quantityKg > 0 && d.quantityKg <= 5000
+        && d.location is string && d.location.size() >= 4 && d.location.size() <= 240
+        && d.preferredDate is string && d.preferredDate.size() >= 4 && d.preferredDate.size() <= 30
+        && d.notes is string && d.notes.size() <= 400
+        && d.centreId is string && d.centreId.size() <= 128
+        && d.centreName is string && d.centreName.size() <= 120
+        && d.collectorId is string && d.collectorId.size() <= 128
+        && (d.collectorId == '' || isValidId(d.collectorId))
+        && (!('collectorName' in d) || (d.collectorName is string && d.collectorName.size() <= 100))
+        && (!('collectorNote' in d) || (d.collectorNote is string && d.collectorNote.size() <= 400))
+        && d.status is string && d.status in ['pending', 'assigned', 'in_transit', 'collected', 'verified', 'cancelled']
+        && d.verifiedKg is number && d.verifiedKg >= 0 && d.verifiedKg <= 5000
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidCommunityReport(d) {
+      return d.reporterId is string && isValidId(d.reporterId)
+        && d.reporterName is string && d.reporterName.size() >= 1 && d.reporterName.size() <= 100
+        && d.category is string && d.category in ['illegal_dumping', 'overflowing_bin', 'hazardous_spill', 'blocked_drain', 'missed_pickup', 'other']
+        && d.description is string && d.description.size() >= 8 && d.description.size() <= 800
+        && d.location is string && d.location.size() >= 3 && d.location.size() <= 240
+        && d.hasPhotoAttached is bool
+        && d.photoSummary is string && d.photoSummary.size() <= 200
+        && d.status is string && d.status in ['open', 'reviewing', 'resolved', 'dismissed']
+        && d.adminNotes is string && d.adminNotes.size() <= 400
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidImpactRecord(d) {
+      return d.ownerId is string && isValidId(d.ownerId)
+        && d.requestId is string && isValidId(d.requestId)
+        && d.category is string && d.category in ['recyclable', 'organic', 'hazardous']
+        && d.verifiedKg is number && d.verifiedKg > 0 && d.verifiedKg <= 5000
+        && d.estimatedCo2SavedKg is number && d.estimatedCo2SavedKg >= 0 && d.estimatedCo2SavedKg <= 25000
+        && d.centreId is string && d.centreId.size() <= 128
+        && d.verifiedByUid is string && isValidId(d.verifiedByUid)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidRoleRequest(d) {
+      return d.userId is string && isValidId(d.userId)
+        && d.userName is string && d.userName.size() >= 1 && d.userName.size() <= 100
+        && d.requestedRole is string && d.requestedRole in ['collector', 'recycler']
+        && d.organizationName is string && d.organizationName.size() >= 2 && d.organizationName.size() <= 120
+        && d.note is string && d.note.size() <= 400
+        && d.status is string && d.status in ['pending', 'approved', 'declined']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    // ---- Admins marker ----
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isBootstrapAdmin() && isValidId(userId);
+    }
+
+    // ---- Meta sentinel for one-time sample centre seeding ----
+    match /meta/{docId} {
+      allow get: if isSignedIn() && isValidId(docId);
+      allow create, update: if isAdmin() && isValidId(docId)
+        && incoming().keys().hasAll(['seeded', 'updatedAt'])
+        && incoming().keys().hasOnly(['seeded', 'updatedAt'])
+        && incoming().seeded is bool
+        && incoming().updatedAt == request.time;
+    }
+
+    // ---- Users (PII-isolated: owner and admin only) ----
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().keys().hasAll(['uid', 'displayName', 'role', 'language', 'neighborhood', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'displayName', 'role', 'language', 'neighborhood', 'createdAt', 'updatedAt'])
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'citizen' || (isBootstrapAdmin() && incoming().role == 'admin'));
+      allow update: if isVerified() && isValidId(userId) && isValidUserProfile(incoming()) && (
+        (isAdmin()
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'language', 'neighborhood', 'updatedAt'])
+        ) ||
+        (request.auth.uid == userId
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'language', 'neighborhood', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // ---- Waste Listings (AI scan logs) ----
+    match /waste_listings/{listingId} {
+      allow get: if isSignedIn() && isValidId(listingId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(listingId)
+        && isValidWasteListing(incoming())
+        && incoming().keys().hasAll([
+          'ownerId', 'itemName', 'predictedCategory', 'finalCategory', 'materialType',
+          'confidence', 'confidencePercent', 'uncertaintyNote', 'explanation', 'disposalGuidance',
+          'userCorrected', 'correctionNote', 'estimatedKg', 'status', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'itemName', 'predictedCategory', 'finalCategory', 'materialType',
+          'inherentStream', 'conditionLevel', 'contaminationLevel', 'acceptabilityStatus', 'acceptedAsRecyclable',
+          'confidence', 'confidencePercent', 'conditionConfidencePercent', 'contaminationConfidencePercent',
+          'uncertaintyNote', 'explanation', 'disposalGuidance',
+          'userCorrected', 'correctionNote', 'correctedMaterial', 'correctedCondition', 'correctedContamination',
+          'estimatedKg', 'status', 'createdAt', 'updatedAt'
+        ])
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'logged'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(listingId) && isValidWasteListing(incoming()) && (
+        (isAdmin()
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'finalCategory', 'correctionNote', 'userCorrected', 'updatedAt'])
+        ) ||
+        (existing().ownerId == request.auth.uid
+          && existing().status != 'verified'
+          && incoming().ownerId == existing().ownerId
+          && incoming().predictedCategory == existing().predictedCategory
+          && incoming().materialType == existing().materialType
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'finalCategory', 'correctedMaterial', 'correctedCondition', 'correctedContamination',
+            'userCorrected', 'correctionNote', 'estimatedKg', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isSignedIn() && isValidId(listingId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // ---- Recycling Centres (public directory metadata, no personal PII) ----
+    match /recycling_centres/{centreId} {
+      allow get: if isSignedIn() && isValidId(centreId);
+      allow list: if isSignedIn() && (resource.data.verificationStatus == 'sample' || resource.data.verificationStatus == 'verified');
+      allow create: if (isAdmin() || isRecycler()) && isValidId(centreId)
+        && isValidRecyclingCentre(incoming())
+        && incoming().keys().hasAll([
+          'name', 'address', 'district', 'materialsAccepted', 'phone', 'hours',
+          'acceptsPickup', 'isSampleData', 'verificationStatus', 'ownerId', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'name', 'address', 'district', 'materialsAccepted', 'phone', 'hours',
+          'acceptsPickup', 'isSampleData', 'verificationStatus', 'ownerId', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().verificationStatus == 'sample');
+      allow update: if isVerified() && isValidId(centreId) && isValidRecyclingCentre(incoming()) && (
+        (isAdmin()
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'address', 'district', 'materialsAccepted', 'phone', 'hours',
+            'acceptsPickup', 'isSampleData', 'verificationStatus', 'notes', 'updatedAt'
+          ])
+        ) ||
+        (isRecycler() && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().verificationStatus == existing().verificationStatus
+          && incoming().isSampleData == existing().isSampleData
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'address', 'district', 'materialsAccepted', 'phone', 'hours', 'acceptsPickup', 'notes', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(centreId);
+    }
+
+    // ---- Collection Requests ----
+    match /collection_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        existing().citizenId == request.auth.uid || isCollector() || isRecycler() || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.citizenId == request.auth.uid || isCollector() || isRecycler() || isAdmin()
+      );
+      allow create: if isVerified() && isValidId(requestId)
+        && isValidCollectionRequest(incoming())
+        && incoming().keys().hasAll([
+          'citizenId', 'citizenName', 'materials', 'quantityKg', 'location', 'preferredDate',
+          'notes', 'centreId', 'centreName', 'collectorId', 'collectorName', 'collectorNote',
+          'status', 'verifiedKg', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'citizenId', 'citizenName', 'materials', 'quantityKg', 'location', 'preferredDate',
+          'notes', 'centreId', 'centreName', 'collectorId', 'collectorName', 'collectorNote',
+          'status', 'verifiedKg', 'createdAt', 'updatedAt'
+        ])
+        && incoming().citizenId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().verifiedKg == 0
+        && incoming().collectorId == ''
+        && incoming().collectorName == ''
+        && incoming().collectorNote == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(requestId) && isValidCollectionRequest(incoming()) && (
+        // Admin can assign/reassign collectors, update dispatch notes, status, centre, or verifiedKg
+        (isAdmin()
+          && incoming().citizenId == existing().citizenId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'collectorId', 'collectorName', 'collectorNote', 'verifiedKg',
+            'centreId', 'centreName', 'notes', 'updatedAt'
+          ])
+        ) ||
+        // Citizen can edit request details while still pending and unassigned
+        (existing().citizenId == request.auth.uid
+          && existing().status == 'pending'
+          && incoming().status == 'pending'
+          && incoming().citizenId == existing().citizenId
+          && incoming().collectorId == ''
+          && incoming().verifiedKg == 0
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'materials', 'quantityKg', 'location', 'preferredDate', 'notes',
+            'centreId', 'centreName', 'updatedAt'
+          ])
+        ) ||
+        // Citizen can cancel only while pending
+        (existing().citizenId == request.auth.uid
+          && existing().status == 'pending'
+          && incoming().status == 'cancelled'
+          && incoming().citizenId == existing().citizenId
+          && incoming().collectorId == existing().collectorId
+          && incoming().verifiedKg == 0
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+        ) ||
+        // Collector claims an unassigned pending request
+        (isCollector()
+          && existing().status == 'pending'
+          && existing().collectorId == ''
+          && incoming().status == 'assigned'
+          && incoming().collectorId == request.auth.uid
+          && incoming().verifiedKg == 0
+          && incoming().citizenId == existing().citizenId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'collectorId', 'collectorName', 'collectorNote', 'updatedAt'
+          ])
+        ) ||
+        // Assigned collector releases their assigned pickup back to pending pool
+        (isCollector()
+          && existing().status == 'assigned'
+          && existing().collectorId == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().collectorId == ''
+          && (!('collectorName' in incoming()) || incoming().collectorName == '')
+          && incoming().verifiedKg == existing().verifiedKg
+          && incoming().citizenId == existing().citizenId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'collectorId', 'collectorName', 'collectorNote', 'updatedAt'
+          ])
+        ) ||
+        // Assigned collector advances status strictly forward (assigned -> in_transit -> collected)
+        (isCollector()
+          && existing().collectorId == request.auth.uid
+          && incoming().collectorId == existing().collectorId
+          && (
+            (existing().status == 'assigned' && incoming().status == 'in_transit') ||
+            (existing().status == 'in_transit' && incoming().status == 'collected')
+          )
+          && incoming().verifiedKg == existing().verifiedKg
+          && incoming().citizenId == existing().citizenId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'collectorNote', 'updatedAt'
+          ])
+        ) ||
+        // Assigned collector saves a field note without changing status
+        (isCollector()
+          && existing().collectorId == request.auth.uid
+          && existing().status in ['assigned', 'in_transit', 'collected']
+          && incoming().status == existing().status
+          && incoming().collectorId == existing().collectorId
+          && incoming().verifiedKg == existing().verifiedKg
+          && incoming().citizenId == existing().citizenId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['collectorNote', 'updatedAt'])
+        ) ||
+        // Recycling centre verifies collected material
+        (isRecycler()
+          && existing().status == 'collected'
+          && incoming().status == 'verified'
+          && incoming().verifiedKg > 0
+          && incoming().citizenId == existing().citizenId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'verifiedKg', 'centreId', 'centreName', 'notes', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    // ---- Community Reports ----
+    function isValidReportPhotoAttachment(d) {
+      return d.ownerId is string && isValidId(d.ownerId)
+        && d.mimeType is string && d.mimeType == 'image/jpeg'
+        && d.dataUrl is string && d.dataUrl.size() >= 30 && d.dataUrl.size() <= 160000
+        && d.dataUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$')
+        && d.sizeBytes is number && d.sizeBytes > 0 && d.sizeBytes <= 160000
+        && d.createdAt is timestamp;
+    }
+
+    match /community_reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && (existing().reporterId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.reporterId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(reportId)
+        && isValidCommunityReport(incoming())
+        && incoming().keys().hasAll([
+          'reporterId', 'reporterName', 'category', 'description', 'location',
+          'hasPhotoAttached', 'photoSummary', 'status', 'adminNotes', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'reporterId', 'reporterName', 'category', 'description', 'location',
+          'hasPhotoAttached', 'photoSummary', 'status', 'adminNotes', 'createdAt', 'updatedAt'
+        ])
+        && incoming().reporterId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().adminNotes == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(reportId) && isValidCommunityReport(incoming()) && (
+        (isAdmin()
+          && incoming().reporterId == existing().reporterId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'updatedAt'])
+        ) ||
+        // Citizen can edit report details only while still open
+        (existing().reporterId == request.auth.uid
+          && existing().status == 'open'
+          && incoming().status == 'open'
+          && incoming().reporterId == existing().reporterId
+          && incoming().adminNotes == existing().adminNotes
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'description', 'location', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(reportId);
+
+      // Separate subcollection for bounded compressed photo evidence (keeps list queries compact)
+      match /attachments/{attachmentId} {
+        allow get: if isSignedIn() && isValidId(reportId) && isValidId(attachmentId)
+          && attachmentId == 'photo'
+          && exists(/databases/$(database)/documents/community_reports/$(reportId))
+          && (
+            get(/databases/$(database)/documents/community_reports/$(reportId)).data.reporterId == request.auth.uid
+            || isAdmin()
+          );
+        allow list: if false;
+        allow create: if isVerified() && isValidId(reportId) && isValidId(attachmentId)
+          && attachmentId == 'photo'
+          && isValidReportPhotoAttachment(incoming())
+          && incoming().keys().hasAll(['ownerId', 'mimeType', 'dataUrl', 'sizeBytes', 'createdAt'])
+          && incoming().keys().hasOnly(['ownerId', 'mimeType', 'dataUrl', 'sizeBytes', 'createdAt'])
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/community_reports/$(reportId))
+          && getAfter(/databases/$(database)/documents/community_reports/$(reportId)).data.reporterId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(reportId) && isValidId(attachmentId);
+      }
+    }
+
+    // ---- Verified Impact Records (only recycler/admin, must reference real collection_request) ----
+    match /impact_records/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && (existing().ownerId == request.auth.uid || isAdmin() || isRecycler());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || isRecycler());
+      allow create: if (isAdmin() || isRecycler()) && isValidId(recordId)
+        && isValidImpactRecord(incoming())
+        && incoming().keys().hasAll([
+          'ownerId', 'requestId', 'category', 'verifiedKg', 'estimatedCo2SavedKg',
+          'centreId', 'verifiedByUid', 'createdAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'requestId', 'category', 'verifiedKg', 'estimatedCo2SavedKg',
+          'centreId', 'verifiedByUid', 'createdAt'
+        ])
+        && incoming().verifiedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/collection_requests/$(incoming().requestId));
+      allow update, delete: if isAdmin() && isValidId(recordId);
+    }
+
+    // ---- Zero-PII Community Impact Aggregate Snapshots ----
+    function isValidCommunityImpactSnapshot(d) {
+      return d.kind is string && d.kind in ['overview', 'monthly']
+        && d.monthKey is string && d.monthKey.size() <= 10
+        && (d.monthKey == '' || d.monthKey.matches('^[0-9]{4}-[0-9]{2}$'))
+        && d.verifiedKg is number && d.verifiedKg >= 0 && d.verifiedKg <= 10000000
+        && d.recyclableKg is number && d.recyclableKg >= 0 && d.recyclableKg <= 10000000
+        && d.organicKg is number && d.organicKg >= 0 && d.organicKg <= 10000000
+        && d.hazardousKg is number && d.hazardousKg >= 0 && d.hazardousKg <= 10000000
+        && d.estimatedCo2SavedKg is number && d.estimatedCo2SavedKg >= 0 && d.estimatedCo2SavedKg <= 50000000
+        && d.verifiedCount is number && d.verifiedCount >= 0 && d.verifiedCount <= 1000000
+        && d.collectedUnverifiedCount is number && d.collectedUnverifiedCount >= 0 && d.collectedUnverifiedCount <= 1000000
+        && d.pendingCount is number && d.pendingCount >= 0 && d.pendingCount <= 1000000
+        && d.inProgressCount is number && d.inProgressCount >= 0 && d.inProgressCount <= 1000000
+        && d.cancelledCount is number && d.cancelledCount >= 0 && d.cancelledCount <= 1000000
+        && d.unverifiedKg is number && d.unverifiedKg >= 0 && d.unverifiedKg <= 10000000
+        && d.participatingCitizens is number && d.participatingCitizens >= 0 && d.participatingCitizens <= 1000000
+        && d.activeCollectors is number && d.activeCollectors >= 0 && d.activeCollectors <= 1000000
+        && d.verifiedCentresCount is number && d.verifiedCentresCount >= 0 && d.verifiedCentresCount <= 100000
+        && d.sampleCentresCount is number && d.sampleCentresCount >= 0 && d.sampleCentresCount <= 100000
+        && d.materialBreakdownJson is string && d.materialBreakdownJson.size() <= 2000
+        && d.updatedAt is timestamp;
+    }
+
+    match /community_impact/{statId} {
+      allow get: if isSignedIn() && isValidId(statId);
+      allow list: if isSignedIn();
+      allow create, update: if (isAdmin() || isRecycler()) && isValidId(statId)
+        && isValidCommunityImpactSnapshot(incoming())
+        && (
+          (statId == 'overview' && incoming().kind == 'overview' && incoming().monthKey == '') ||
+          (statId.matches('^month_[0-9]{4}_[0-9]{2}$') && incoming().kind == 'monthly' && incoming().monthKey.matches('^[0-9]{4}-[0-9]{2}$'))
+        )
+        && incoming().keys().hasAll([
+          'kind', 'monthKey', 'verifiedKg', 'recyclableKg', 'organicKg', 'hazardousKg',
+          'estimatedCo2SavedKg', 'verifiedCount', 'collectedUnverifiedCount', 'pendingCount',
+          'inProgressCount', 'cancelledCount', 'unverifiedKg', 'participatingCitizens',
+          'activeCollectors', 'verifiedCentresCount', 'sampleCentresCount',
+          'materialBreakdownJson', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'kind', 'monthKey', 'verifiedKg', 'recyclableKg', 'organicKg', 'hazardousKg',
+          'estimatedCo2SavedKg', 'verifiedCount', 'collectedUnverifiedCount', 'pendingCount',
+          'inProgressCount', 'cancelledCount', 'unverifiedKg', 'participatingCitizens',
+          'activeCollectors', 'verifiedCentresCount', 'sampleCentresCount',
+          'materialBreakdownJson', 'updatedAt'
+        ])
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(statId);
+    }
+
+    // ---- Role Upgrade Requests ----
+    match /role_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(requestId)
+        && isValidRoleRequest(incoming())
+        && incoming().keys().hasAll(['userId', 'userName', 'requestedRole', 'organizationName', 'note', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'userName', 'requestedRole', 'organizationName', 'note', 'status', 'createdAt', 'updatedAt'])
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(requestId) && isValidRoleRequest(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+  }
+}
