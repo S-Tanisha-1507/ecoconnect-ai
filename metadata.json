@@ -1,0 +1,6 @@
+{
+  "name": "EcoConnect AI",
+  "description": "AI-powered community waste management and recycling assistant connecting citizens, collectors, recycling centres, and administrators.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

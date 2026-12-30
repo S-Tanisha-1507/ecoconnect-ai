@@ -1,0 +1,378 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Account profile, active community role, and admin-managed list of authorized roles for seamless role switching.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["citizen", "collector", "recycler", "admin"] },
+        "authorizedRoles": { "type": "array", "description": "Bounded list (1-4 unique values from citizen, collector, recycler, admin) that this account is authorized to switch into; always includes citizen. Only admins can modify." },
+        "language": { "type": "string", "enum": ["en", "ta", "te", "hi"] },
+        "neighborhood": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "language", "neighborhood", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Authoritative marker document granting full administrator permissions to a registered user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "grantedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "grantedByUid", "grantedByName", "createdAt"]
+    },
+    "AdminMetaState": {
+      "title": "AdminMetaState",
+      "description": "Authoritative counter safeguarding that at least one active administrator remains.",
+      "type": "object",
+      "properties": {
+        "adminCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adminCount", "updatedAt"]
+    },
+    "AdminActivityLog": {
+      "title": "AdminActivityLog",
+      "description": "Immutable audit log recording every administrator promotion, revocation, and role assignment change.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "targetEmail": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "enum": ["promote_admin", "revoke_admin", "update_roles"] },
+        "details": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorName", "targetUid", "targetName", "targetEmail", "action", "details", "createdAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "User-scoped notification alerting promoted or updated accounts about role changes.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["role_promoted", "role_revoked", "roles_updated"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "read": { "type": "boolean" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "title", "message", "read", "actorName", "createdAt"]
+    },
+    "WasteListing": {
+      "title": "WasteListing",
+      "description": "AI-scanned or manually logged household waste item with separated assessment and optional user corrections.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "predictedCategory": { "type": "string", "enum": ["recyclable", "organic", "general", "hazardous"] },
+        "finalCategory": { "type": "string", "enum": ["recyclable", "organic", "general", "hazardous"] },
+        "materialType": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "inherentStream": { "type": "string", "enum": ["recyclable", "organic", "general", "hazardous", "unknown"] },
+        "conditionLevel": { "type": "string", "enum": ["clean_intact", "lightly_soiled", "damaged_crushed", "wet_greasy", "heavily_soiled", "unverifiable"] },
+        "contaminationLevel": { "type": "string", "enum": ["none_visible", "light", "moderate", "heavy", "unknown"] },
+        "acceptabilityStatus": { "type": "string", "enum": ["accepted_if_confirmed", "clean_before_recycling", "not_accepted_as_recyclable", "special_handling", "uncertain_check_local"] },
+        "acceptedAsRecyclable": { "type": "boolean" },
+        "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+        "confidencePercent": { "type": "integer" },
+        "conditionConfidencePercent": { "type": "integer" },
+        "contaminationConfidencePercent": { "type": "integer" },
+        "uncertaintyNote": { "type": "string", "maxLength": 450 },
+        "explanation": { "type": "string", "maxLength": 600 },
+        "disposalGuidance": { "type": "string", "maxLength": 700 },
+        "userCorrected": { "type": "boolean" },
+        "correctionNote": { "type": "string", "maxLength": 300 },
+        "correctedMaterial": { "type": "string", "maxLength": 100 },
+        "correctedCondition": { "type": "string", "enum": ["", "clean_intact", "lightly_soiled", "damaged_crushed", "wet_greasy", "heavily_soiled", "unverifiable"] },
+        "correctedContamination": { "type": "string", "enum": ["", "none_visible", "light", "moderate", "heavy", "unknown"] },
+        "estimatedKg": { "type": "number" },
+        "status": { "type": "string", "enum": ["logged", "queued", "verified"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "itemName",
+        "predictedCategory",
+        "finalCategory",
+        "materialType",
+        "confidence",
+        "confidencePercent",
+        "uncertaintyNote",
+        "explanation",
+        "disposalGuidance",
+        "userCorrected",
+        "correctionNote",
+        "estimatedKg",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RecyclingCentre": {
+      "title": "RecyclingCentre",
+      "description": "Community recycling centre listing clearly marked as sample or verified facility.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "address": { "type": "string", "minLength": 4, "maxLength": 220 },
+        "district": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "materialsAccepted": { "type": "array", "description": "Up to 10 accepted material tags." },
+        "phone": { "type": "string", "maxLength": 40 },
+        "hours": { "type": "string", "maxLength": 120 },
+        "acceptsPickup": { "type": "boolean" },
+        "isSampleData": { "type": "boolean" },
+        "verificationStatus": { "type": "string", "enum": ["sample", "verified"] },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "address",
+        "district",
+        "materialsAccepted",
+        "phone",
+        "hours",
+        "acceptsPickup",
+        "isSampleData",
+        "verificationStatus",
+        "ownerId",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CollectionRequest": {
+      "title": "CollectionRequest",
+      "description": "Citizen request for doorstep recyclable waste collection and verification.",
+      "type": "object",
+      "properties": {
+        "citizenId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "citizenName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "materials": { "type": "array", "description": "Up to 8 recyclable material types." },
+        "quantityKg": { "type": "number" },
+        "location": { "type": "string", "minLength": 4, "maxLength": 240 },
+        "preferredDate": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "centreId": { "type": "string", "maxLength": 128 },
+        "centreName": { "type": "string", "maxLength": 120 },
+        "collectorId": { "type": "string", "maxLength": 128 },
+        "collectorName": { "type": "string", "maxLength": 100 },
+        "collectorNote": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending", "assigned", "in_transit", "collected", "verified", "cancelled"] },
+        "verifiedKg": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "citizenId",
+        "citizenName",
+        "materials",
+        "quantityKg",
+        "location",
+        "preferredDate",
+        "notes",
+        "centreId",
+        "centreName",
+        "collectorId",
+        "status",
+        "verifiedKg",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityReport": {
+      "title": "CommunityReport",
+      "description": "Citizen-submitted report of community waste issues.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["illegal_dumping", "overflowing_bin", "hazardous_spill", "blocked_drain", "missed_pickup", "other"] },
+        "description": { "type": "string", "minLength": 8, "maxLength": 800 },
+        "location": { "type": "string", "minLength": 3, "maxLength": 240 },
+        "hasPhotoAttached": { "type": "boolean" },
+        "photoSummary": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["open", "reviewing", "resolved", "dismissed"] },
+        "adminNotes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "reporterId",
+        "reporterName",
+        "category",
+        "description",
+        "location",
+        "hasPhotoAttached",
+        "photoSummary",
+        "status",
+        "adminNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReportPhotoAttachment": {
+      "title": "ReportPhotoAttachment",
+      "description": "Strictly bounded compressed JPEG evidence thumbnail stored in a separate subcollection to keep report lists lightweight.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mimeType": { "type": "string", "enum": ["image/jpeg"] },
+        "dataUrl": { "type": "string", "minLength": 30, "maxLength": 160000 },
+        "sizeBytes": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "mimeType", "dataUrl", "sizeBytes", "createdAt"]
+    },
+    "ImpactRecord": {
+      "title": "ImpactRecord",
+      "description": "Verified recycling ledger record generated from a confirmed collection.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["recyclable", "organic", "hazardous"] },
+        "verifiedKg": { "type": "number" },
+        "estimatedCo2SavedKg": { "type": "number" },
+        "centreId": { "type": "string", "maxLength": 128 },
+        "verifiedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "requestId", "category", "verifiedKg", "estimatedCo2SavedKg", "centreId", "verifiedByUid", "createdAt"]
+    },
+    "RoleRequest": {
+      "title": "RoleRequest",
+      "description": "Citizen application for Waste Collector or Recycling Centre operator role.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "requestedRole": { "type": "string", "enum": ["collector", "recycler"] },
+        "organizationName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending", "approved", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "requestedRole", "organizationName", "note", "status", "createdAt", "updatedAt"]
+    },
+    "CommunityImpactSnapshot": {
+      "title": "CommunityImpactSnapshot",
+      "description": "Zero-PII community-wide verified recycling aggregate snapshot (overview or monthly roll-up). Published only by recyclers or admins.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["overview", "monthly"] },
+        "monthKey": { "type": "string", "maxLength": 10 },
+        "verifiedKg": { "type": "number" },
+        "recyclableKg": { "type": "number" },
+        "organicKg": { "type": "number" },
+        "hazardousKg": { "type": "number" },
+        "estimatedCo2SavedKg": { "type": "number" },
+        "verifiedCount": { "type": "integer" },
+        "collectedUnverifiedCount": { "type": "integer" },
+        "pendingCount": { "type": "integer" },
+        "inProgressCount": { "type": "integer" },
+        "cancelledCount": { "type": "integer" },
+        "unverifiedKg": { "type": "number" },
+        "participatingCitizens": { "type": "integer" },
+        "activeCollectors": { "type": "integer" },
+        "verifiedCentresCount": { "type": "integer" },
+        "sampleCentresCount": { "type": "integer" },
+        "materialBreakdownJson": { "type": "string", "maxLength": 2000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "kind",
+        "monthKey",
+        "verifiedKg",
+        "recyclableKg",
+        "organicKg",
+        "hazardousKg",
+        "estimatedCo2SavedKg",
+        "verifiedCount",
+        "collectedUnverifiedCount",
+        "pendingCount",
+        "inProgressCount",
+        "cancelledCount",
+        "unverifiedKg",
+        "participatingCitizens",
+        "activeCollectors",
+        "verifiedCentresCount",
+        "sampleCentresCount",
+        "materialBreakdownJson",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles and role assignments (owner and admin read only)."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Trusted administrator marker collection managed by authorized administrators."
+    },
+    "/admin_meta/{docId}": {
+      "schema": { "$ref": "#/entities/AdminMetaState" },
+      "description": "Authoritative admin count guard ensuring at least one active administrator remains."
+    },
+    "/admin_activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminActivityLog" },
+      "description": "Immutable append-only log of admin promotions, revocations, and role updates."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Private user notifications for role promotions, revocations, and updates."
+    },
+    "/waste_listings/{listingId}": {
+      "schema": { "$ref": "#/entities/WasteListing" },
+      "description": "Citizen waste scan logs and user-corrected categorization entries."
+    },
+    "/recycling_centres/{centreId}": {
+      "schema": { "$ref": "#/entities/RecyclingCentre" },
+      "description": "Directory of sample and verified community recycling centres."
+    },
+    "/collection_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/CollectionRequest" },
+      "description": "Pickup requests tracked from pending through verified collection."
+    },
+    "/community_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/CommunityReport" },
+      "description": "Community waste issue reports reviewed by administrators."
+    },
+    "/community_reports/{reportId}/attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/ReportPhotoAttachment" },
+      "description": "Compressed photo evidence attached to a community report (owner and admin only)."
+    },
+    "/impact_records/{recordId}": {
+      "schema": { "$ref": "#/entities/ImpactRecord" },
+      "description": "Verified recycling impact records linked to real collection requests."
+    },
+    "/community_impact/{statId}": {
+      "schema": { "$ref": "#/entities/CommunityImpactSnapshot" },
+      "description": "Zero-PII community-wide verified recycling aggregates and monthly historical trends."
+    },
+    "/role_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/RoleRequest" },
+      "description": "Pending applications for collector or recycling centre roles."
+    }
+  }
+}
